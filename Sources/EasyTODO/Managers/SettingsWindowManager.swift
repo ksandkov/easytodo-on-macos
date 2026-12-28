@@ -3,49 +3,74 @@ import SwiftUI
 
 @MainActor
 final class SettingsWindowManager {
-    static let shared = SettingsWindowManager()
+    static let shared = SettingsWindowManager(navigation: SettingsNavigation())
 
+    private let navigation: SettingsNavigation
     private var window: NSWindow?
+    private weak var hostedContent: NSView?
     private var defaultsObserver: NSObjectProtocol?
 
-    private init() {}
+    init(navigation: SettingsNavigation) {
+        self.navigation = navigation
+    }
 
     func showSettings() {
         MenuBarManager.shared.closePopover()
         if window == nil {
-            let window = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 420, height: 440),
-                styleMask: [.titled, .closable],
-                backing: .buffered,
-                defer: false
+            let window = TaskWindow(
+                contentRect: NSRect(x: 0, y: 0, width: SettingsView.contentWidth, height: 410),
+                styleMask: [.borderless, .closable], backing: .buffered, defer: false
             )
             window.isReleasedWhenClosed = false
-            window.title = "Settings"
+            window.isOpaque = false
+            window.backgroundColor = .clear
+            window.hasShadow = true
+            window.isMovableByWindowBackground = true
+            window.title = navigation.selection.rawValue
             window.identifier = NSUserInterfaceItemIdentifier("easy-todo-settings")
             window.level = .floating
-            window.contentView = NSHostingView(rootView: ThemedContent(content: SettingsView()))
+            let settings = SettingsView(navigation: navigation, onPaneChange: { [weak self] pane in
+                self?.window?.title = pane.rawValue
+                DispatchQueue.main.async { self?.fitContent() }
+            }, onClose: { [weak window] in window?.close() })
+            let content = NSHostingView(rootView: ThemedContent(content: settings))
+            window.contentView = GlassSurface(content: content)
+            hostedContent = content
             self.window = window
-            resizeToFitContent()
+            fitContent()
             window.center()
             defaultsObserver = NotificationCenter.default.addObserver(
                 forName: UserDefaults.didChangeNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                Task { @MainActor [weak self] in self?.resizeToFitContent() }
+                Task { @MainActor [weak self] in
+                    self?.updateAppearance()
+                    self?.fitContent()
+                }
             }
         }
-        resizeToFitContent()
-        window?.makeKeyAndOrderFront(nil)
+        updateAppearance()
         NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
     }
 
-    private func resizeToFitContent() {
-        guard let window, let content = window.contentView else { return }
-        content.layoutSubtreeIfNeeded()
-        let size = content.fittingSize
-        guard size.width > 0, size.height > 0 else { return }
+    private func fitContent() {
+        guard let window, let view = hostedContent else { return }
+        view.layoutSubtreeIfNeeded()
+        let size = view.fittingSize
+        guard size.width > 0, size.height > 0, abs(size.height - window.frame.height) > 0.5 else { return }
         let top = window.frame.maxY
         window.setContentSize(size)
         window.setFrameOrigin(NSPoint(x: window.frame.minX, y: top - window.frame.height))
+    }
+
+    private func updateAppearance() {
+        guard let window else { return }
+        let defaults = UserDefaults.standard
+        let theme = defaults.string(forKey: EasyTODOSettings.theme)
+        let appearance: NSAppearance.Name = theme == ThemeOption.dark.rawValue ? .darkAqua : .aqua
+        if window.appearance?.name != appearance { window.appearance = NSAppearance(named: appearance) }
+        let density = defaults.object(forKey: EasyTODOSettings.transparency) as? Double ?? 0.8
+        (window.contentView as? GlassSurface)?.update(density: density)
     }
 
     deinit {

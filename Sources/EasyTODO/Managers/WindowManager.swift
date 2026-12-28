@@ -2,7 +2,7 @@ import AppKit
 import SwiftData
 import SwiftUI
 
-/// Borderless windows must explicitly opt into keyboard and main-window focus.
+/// Keep keyboard and main-window focus explicit for the desktop task window.
 final class TaskWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { true }
@@ -18,6 +18,7 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
     private struct SavedGeometry: Codable {
         var frame: CGRect
         var expandedFrame: CGRect?
+        var chromeVersion: Int? = 2
     }
 
     private static let geometryKey = "mainWindowGeometry"
@@ -60,9 +61,14 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
             defer: false
         )
         configureMainWindow(window)
-        window.contentView = NSHostingView(rootView: ThemedContent(
+        let content = NSHostingView(rootView: ThemedContent(
             content: TodoListView(windowManager: self).modelContainer(modelContainer)
-        ))
+        ).defaultAppStorage(defaults))
+        // WindowManager owns geometry. Hosting-view size constraints must not resize
+        // the window between the compact-state update and its deferred frame update.
+        content.sizingOptions = []
+        window.contentView = GlassSurface(content: content)
+        applyWindowSettings()
         return window
     }
 
@@ -77,7 +83,12 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
         window.delegate = self
         window.isReleasedWhenClosed = false
         window.identifier = NSUserInterfaceItemIdentifier("easy-todo-main-window")
+        window.styleMask = [.borderless, .resizable, .closable, .miniaturizable]
         window.title = "EasyTODO"
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.tabbingMode = .disallowed
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
@@ -89,18 +100,24 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
         isCollapsed = false
         let screens = NSScreen.screens.map(\.visibleFrame)
         let screen = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        var frame = NSRect(x: screen.midX - 170, y: screen.midY - 240, width: 340, height: 480)
+        let initialHeight = frameHeight(forContentHeight: 480, in: window)
+        let minimumHeight = frameHeight(forContentHeight: Self.minimumExpandedHeight, in: window)
+        var frame = NSRect(x: screen.midX - 170, y: screen.midY - initialHeight / 2, width: 340, height: initialHeight)
         if let data = defaults.data(forKey: Self.geometryKey),
-           let saved = try? JSONDecoder().decode(SavedGeometry.self, from: data) {
+           var saved = try? JSONDecoder().decode(SavedGeometry.self, from: data) {
+            if saved.chromeVersion == 1 {
+                saved.frame = removingPreviewChrome(from: saved.frame)
+                saved.expandedFrame = saved.expandedFrame.map { removingPreviewChrome(from: $0) }
+            }
             if let expanded = saved.expandedFrame {
-                let restoredExpanded = Self.visibleFrame(expanded, screens: screens)
+                let restoredExpanded = Self.visibleFrame(expanded, screens: screens, minimumHeight: minimumHeight)
                 expandedFrame = restoredExpanded
                 _ = compactLayout.toggle(frame: restoredExpanded, headerHeight: max(1, saved.frame.height))
                 isCollapsed = true
             }
-            frame = Self.visibleFrame(saved.frame, screens: screens, minimumHeight: isCollapsed ? 1 : Self.minimumExpandedHeight)
+            frame = Self.visibleFrame(saved.frame, screens: screens, minimumHeight: isCollapsed ? 1 : minimumHeight)
         }
-        window.minSize = NSSize(width: 280, height: isCollapsed ? frame.height : Self.minimumExpandedHeight)
+        window.minSize = NSSize(width: 280, height: isCollapsed ? frame.height : minimumHeight)
         window.maxSize = NSSize(width: .greatestFiniteMagnitude, height: isCollapsed ? frame.height : .greatestFiniteMagnitude)
         window.setFrame(frame, display: false)
         applyWindowSettings()
@@ -130,6 +147,17 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
         )
     }
 
+    private func frameHeight(forContentHeight height: CGFloat, in window: NSWindow) -> CGFloat {
+        window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: window.frame.width, height: height)).height
+    }
+
+    private func removingPreviewChrome(from frame: NSRect) -> NSRect {
+        // The version-1 preview stored a 28-point titlebar in its frame. Do not
+        // recompute it from today's SDK metrics, which differ across window styles.
+        let height = max(1, frame.height - 28)
+        return NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)
+    }
+
     private func saveGeometry() {
         guard !isApplyingLayout, let window = mainWindow else { return }
         let geometry = SavedGeometry(frame: window.frame, expandedFrame: expandedFrame)
@@ -147,9 +175,11 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
 
     func applyWindowSettings() {
         guard let window = mainWindow else { return }
+        window.appearance = NSAppearance(named: defaults.string(forKey: EasyTODOSettings.theme) == ThemeOption.dark.rawValue ? .darkAqua : .aqua)
         window.level = defaults.bool(forKey: EasyTODOSettings.alwaysOnTop) ? .floating : .normal
         let transparency = defaults.object(forKey: EasyTODOSettings.transparency) as? Double ?? 0.80
-        window.alphaValue = min(max(transparency, 0.50), 1.0)
+        window.alphaValue = 1
+        (window.contentView as? GlassSurface)?.update(density: transparency)
     }
 
     static func activationPolicy(hideDockIcon: Bool, showMenuBar _: Bool) -> NSApplication.ActivationPolicy {
@@ -166,18 +196,21 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
     func toggleCollapsed(headerHeight: CGFloat) {
         guard let window = mainWindow, headerHeight.isFinite, headerHeight > 0 else { return }
         if !isCollapsed { expandedFrame = window.frame }
-        let frame = compactLayout.toggle(frame: window.frame, headerHeight: headerHeight)
+        let height = frameHeight(forContentHeight: headerHeight, in: window)
+        let frame = compactLayout.toggle(frame: window.frame, headerHeight: height)
         isCollapsed = compactLayout.isCollapsed
         if !isCollapsed { expandedFrame = nil }
         let screens = NSScreen.screens.map(\.visibleFrame)
         let center = NSPoint(x: window.frame.midX, y: window.frame.midY)
         let currentScreen = screens.first { $0.contains(center) }
-        let target = isCollapsed ? frame : Self.visibleFrame(frame, screens: currentScreen.map { [$0] } ?? screens)
+        let target = isCollapsed ? frame : Self.visibleFrame(frame, screens: currentScreen.map { [$0] } ?? screens,
+            minimumHeight: frameHeight(forContentHeight: Self.minimumExpandedHeight, in: window))
         applyFrameAfterLayout(target, in: window)
     }
 
     func updateHeaderHeight(_ height: CGFloat) {
         guard isCollapsed, height.isFinite, height > 0, let window = mainWindow else { return }
+        let height = frameHeight(forContentHeight: height, in: window)
         guard abs(window.frame.height - height) > 0.5 else { return }
         let frame = NSRect(x: window.frame.minX, y: window.frame.maxY - height, width: window.frame.width, height: height)
         applyFrameAfterLayout(frame, in: window)
@@ -195,7 +228,7 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
                 window.maxSize = NSSize(width: .greatestFiniteMagnitude, height: frame.height)
             } else {
                 window.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-                window.minSize = NSSize(width: 280, height: Self.minimumExpandedHeight)
+                window.minSize = NSSize(width: 280, height: self.frameHeight(forContentHeight: Self.minimumExpandedHeight, in: window))
             }
             window.setFrame(frame, display: true)
             self.isApplyingLayout = false
@@ -210,7 +243,8 @@ final class WindowManager: NSObject, ObservableObject, NSWindowDelegate {
         guard let window = mainWindow else { return }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.setFrame(Self.visibleFrame(
-            window.frame, screens: NSScreen.screens.map(\.visibleFrame), minimumHeight: isCollapsed ? 1 : Self.minimumExpandedHeight
+            window.frame, screens: NSScreen.screens.map(\.visibleFrame),
+            minimumHeight: isCollapsed ? 1 : frameHeight(forContentHeight: Self.minimumExpandedHeight, in: window)
         ), display: false)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

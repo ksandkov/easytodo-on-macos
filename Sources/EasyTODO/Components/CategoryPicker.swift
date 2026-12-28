@@ -30,7 +30,7 @@ struct CategoryPicker: View {
             }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
+        .modifier(GlassControlStyle(enabled: !isStrip))
         .help("Category: \(category?.name ?? "None")")
         .accessibilityLabel("Choose category: \(category?.name ?? "None")")
         .popover(isPresented: $isPresented, arrowEdge: .trailing) {
@@ -60,14 +60,6 @@ struct CategoryPalette: View {
         }
         .frame(width: 220, height: min(CGFloat(store.categories.count + 1) * 32, 240))
         .padding(8)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(nsColor: .textBackgroundColor))
-        }
-        .overlay {
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
-        }
     }
 
     private func entry(name: String, color: Color, id: UUID?) -> some View {

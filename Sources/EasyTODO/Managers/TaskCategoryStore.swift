@@ -13,7 +13,20 @@ final class TaskCategoryStore: ObservableObject {
         var defaultNamesVersion: Int? = 1
     }
 
+    // SwiftData identifiers can compare differently after Codable round trips on newer macOS.
+    // Index their durable store/entity/key instead, while retaining the existing on-disk format.
+    private struct TaskIdentity: Decodable, Hashable {
+        var storeIdentifier: String
+        var entityName: String
+        var primaryKey: String
+    }
+
+    private struct EncodedIdentifier: Decodable {
+        var implementation: TaskIdentity
+    }
+
     @Published private var snapshot: Snapshot
+    private var assignmentIndex: [TaskIdentity: UUID] = [:]
     private let defaults: UserDefaults
 
     var categories: [TaskCategory] { snapshot.categories }
@@ -40,6 +53,7 @@ final class TaskCategoryStore: ObservableObject {
             ])
             persist(snapshot)
         }
+        assignmentIndex = Self.index(snapshot.assignments)
     }
 
     @discardableResult
@@ -84,7 +98,8 @@ final class TaskCategoryStore: ObservableObject {
     }
 
     func categoryID(for task: TodoTask) -> UUID? {
-        validCategoryID(snapshot.assignments[task.persistentModelID])
+        guard let identity = Self.identity(task.persistentModelID) else { return nil }
+        return validCategoryID(assignmentIndex[identity])
     }
 
     func color(for task: TodoTask) -> Color {
@@ -93,23 +108,41 @@ final class TaskCategoryStore: ObservableObject {
     }
 
     func assign(_ categoryID: UUID?, to task: TodoTask) {
-        guard task.persistentModelID.storeIdentifier != nil else { return }
+        let taskID = task.persistentModelID
+        guard let identity = Self.identity(taskID) else { return }
+        let categoryID = validCategoryID(categoryID)
+        guard assignmentIndex[identity] != categoryID else { return }
         var next = snapshot
-        next.assignments[task.persistentModelID] = validCategoryID(categoryID)
-        guard next.assignments != snapshot.assignments else { return }
+        next.assignments = next.assignments.filter { Self.identity($0.key) != identity }
+        if let categoryID { next.assignments[taskID] = categoryID }
         update(next)
     }
 
     func removeAssignment(for taskID: PersistentIdentifier) {
-        guard snapshot.assignments[taskID] != nil else { return }
+        guard let identity = Self.identity(taskID), assignmentIndex[identity] != nil else { return }
         var next = snapshot
-        next.assignments.removeValue(forKey: taskID)
+        next.assignments = next.assignments.filter { Self.identity($0.key) != identity }
         update(next)
     }
 
     private func update(_ next: Snapshot) {
         persist(next)
+        assignmentIndex = Self.index(next.assignments)
         snapshot = next
+    }
+
+    private static func identity(_ identifier: PersistentIdentifier) -> TaskIdentity? {
+        guard identifier.storeIdentifier != nil,
+              let data = try? JSONEncoder().encode(identifier) else { return nil }
+        return try? JSONDecoder().decode(EncodedIdentifier.self, from: data).implementation
+    }
+
+    private static func index(_ assignments: [PersistentIdentifier: UUID]) -> [TaskIdentity: UUID] {
+        var result: [TaskIdentity: UUID] = [:]
+        for (identifier, categoryID) in assignments {
+            if let identity = identity(identifier) { result[identity] = categoryID }
+        }
+        return result
     }
 
     private func persist(_ value: Snapshot) {

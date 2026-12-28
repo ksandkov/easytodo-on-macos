@@ -68,8 +68,44 @@ final class WindowAccessTests: XCTestCase {
             XCTAssertEqual(strike, label.stringValue == "Completed task" ? NSUnderlineStyle.single.rawValue : 0)
         }
         manager.toggleCollapsed(headerHeight: 94)
-        try await waitForLayout { manager.isCollapsed && window.frame.height < 120 }
+        try await waitForLayout {
+            manager.isCollapsed && window.contentRect(forFrameRect: window.frame).height < 120
+        }
         XCTAssertTrue(taskTitleLabels(in: content).isEmpty)
+    }
+
+    @MainActor
+    func testApplicationDelegateProvidesNativeMenuCommands() {
+        let delegate = AppDelegate()
+        for command in ["showSettings:", "newTask:", "undoDelete:"] {
+            XCTAssertTrue(delegate.responds(to: NSSelectorFromString(command)), command)
+        }
+    }
+
+    @MainActor
+    func testHeaderHasNativeDragSurfaceWithoutCoveringItsButtons() async throws {
+        _ = NSApplication.shared
+        let suite = "EasyTODOTests.HeaderDrag.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let manager = WindowManager(defaults: defaults)
+        let container = try PersistenceController.modelContainer(inMemory: true)
+        let window = manager.makeMainWindow(modelContainer: container)
+        defer { window.close() }
+        window.makeKeyAndOrderFront(nil)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        let content = try XCTUnwrap(window.contentView)
+        func hitName(x: CGFloat, y: CGFloat) throws -> String {
+            let local = NSPoint(x: x, y: content.isFlipped ? y : content.bounds.height - y)
+            let point = content.convert(local, to: content.superview)
+            let hit = try XCTUnwrap(content.hitTest(point))
+            return NSStringFromClass(type(of: hit))
+        }
+        XCTAssertTrue(try hitName(x: 70, y: 25).contains("WindowHeaderDragView"))
+        XCTAssertTrue(try hitName(x: 5, y: 5).contains("WindowHeaderDragView"))
+        for offset: CGFloat in [32, 66, 98] {
+            XCTAssertFalse(try hitName(x: window.frame.width - offset, y: 39).contains("WindowHeaderDragView"))
+        }
     }
 
     @MainActor
@@ -86,20 +122,7 @@ final class WindowAccessTests: XCTestCase {
         let content = try XCTUnwrap(window.contentView)
         content.layoutSubtreeIfNeeded()
         try await Task.sleep(nanoseconds: 100_000_000)
-        // Deliver directly to the hosting view: XCTest cannot activate a real application window.
-        // The footer label is 12 points above the bottom edge, with a 23-point line height.
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(
-                with: type, location: NSPoint(x: 90, y: 24), modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0
-            ))
-            if type == .leftMouseDown {
-                content.mouseDown(with: event)
-            } else {
-                content.mouseUp(with: event)
-            }
-        }
+        try clickNativeView(in: window, at: NSPoint(x: 90, y: 24))
         try await waitForLayout {
             NSApp.windows.contains { $0.parent === window && $0.isVisible && $0.firstResponder is NSTextView }
         }
@@ -368,8 +391,9 @@ final class WindowAccessTests: XCTestCase {
         let window = manager.makeMainWindow(modelContainer: container)
         defer { window.close() }
         let screen = try XCTUnwrap(NSScreen.main).visibleFrame
-        let expected = NSRect(x: screen.minX + 60, y: screen.minY + 60, width: 380, height: 180)
-        XCTAssertEqual(window.minSize.height, 180)
+        let nativeSize = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: 380, height: 180)).size
+        let expected = NSRect(origin: NSPoint(x: screen.minX + 60, y: screen.minY + 60), size: nativeSize)
+        XCTAssertEqual(window.minSize.height, expected.height)
         window.setFrame(expected, display: false)
         manager.closeMainWindow()
         manager.showMainWindow()
@@ -379,8 +403,8 @@ final class WindowAccessTests: XCTestCase {
         manager.toggleCollapsed(headerHeight: 76)
         try await waitForLayout { window.frame.height < 120 }
         manager.toggleCollapsed(headerHeight: 76)
-        try await waitForLayout { !manager.isCollapsed && abs(window.frame.height - 180) < 1 }
-        XCTAssertEqual(window.minSize.height, 180)
+        try await waitForLayout { !manager.isCollapsed && abs(window.frame.height - expected.height) < 1 }
+        XCTAssertEqual(window.minSize.height, expected.height)
         manager.closeMainWindow()
 
         let restoredManager = WindowManager(defaults: defaults)
@@ -401,7 +425,7 @@ final class WindowAccessTests: XCTestCase {
     }
 
     @MainActor
-    func testNativeSettingsWindowFitsItsChangingContent() async throws {
+    func testSettingsUsesAnAppWindowWithGlassDestinationControl() async throws {
         _ = NSApplication.shared
         let defaults = UserDefaults.standard
         let previousMenuBar = defaults.object(forKey: EasyTODOSettings.showMenuBar)
@@ -413,17 +437,37 @@ final class WindowAccessTests: XCTestCase {
         }
         defaults.set(true, forKey: EasyTODOSettings.showMenuBar)
         defaults.set(false, forKey: EasyTODOSettings.hiddenDockIcon)
-        SettingsWindowManager.shared.showSettings()
-        let window = try XCTUnwrap(NSApp.windows.first { $0.identifier?.rawValue == "easy-todo-settings" })
+        let navigation = SettingsNavigation()
+        let manager = SettingsWindowManager(navigation: navigation)
+        manager.showSettings()
+        let window = try XCTUnwrap(NSApp.windows.first { $0.identifier?.rawValue == "easy-todo-settings" && $0.isVisible })
         defer { window.close() }
-        try await waitForLayout { abs(window.frame.width - 420) < 1 }
-        let originalHeight = window.frame.height
-        XCTAssertLessThan(originalHeight, 600)
+        let size = window.frame.size
+        XCTAssertEqual(size.width, 448, accuracy: 1)
+        XCTAssertLessThan(size.height, 535)
+        XCTAssertFalse(window.styleMask.contains(.titled))
+        XCTAssertTrue(window.canBecomeKey)
+        XCTAssertTrue(window.contentView is GlassSurface)
+        XCTAssertNil(window.standardWindowButton(.closeButton))
+        XCTAssertNil(window.toolbar)
+        navigation.selection = .categories
+        try await waitForLayout { window.title == "Categories" && window.frame.height < size.height }
         defaults.set(true, forKey: EasyTODOSettings.hiddenDockIcon)
         defaults.set(false, forKey: EasyTODOSettings.showMenuBar)
-        try await waitForLayout { window.frame.height > originalHeight }
-        XCTAssertEqual(window.frame.width, 420, accuracy: 1)
-        XCTAssertLessThan(window.frame.height, 600)
+        navigation.selection = .general
+        try await waitForLayout { window.title == "General" }
+        try await waitForLayout { window.frame.height >= size.height }
+        XCTAssertEqual(window.frame.width, size.width, accuracy: 1)
+    }
+
+    @MainActor
+    func testCalendarHeaderActionsFitOneCompactRow() {
+        _ = NSApplication.shared
+        let header = CalendarHeaderActions(onToday: {}, onClose: {})
+        let size = NSHostingView(rootView: header).fittingSize
+        XCTAssertGreaterThanOrEqual(size.height, 28)
+        XCTAssertLessThanOrEqual(size.height, 44)
+        XCTAssertLessThan(size.width, 180)
     }
 
     @MainActor
@@ -432,9 +476,9 @@ final class WindowAccessTests: XCTestCase {
         let content = NSHostingView(rootView: SettingsView())
         let size = content.fittingSize
 
-        XCTAssertEqual(size.width, 420, accuracy: 1)
-        XCTAssertGreaterThan(size.height, 300)
-        XCTAssertLessThan(size.height, 600)
+        XCTAssertEqual(size.width, 448, accuracy: 1)
+        XCTAssertGreaterThan(size.height, 260)
+        XCTAssertLessThan(size.height, 490)
     }
 
     @MainActor
@@ -444,20 +488,12 @@ final class WindowAccessTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let manager = WindowManager(defaults: defaults)
-        let window = NSWindow(
-            contentRect: NSRect(x: 100, y: 200, width: 340, height: 480),
-            styleMask: [.borderless, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        defer { window.close() }
-        manager.configureMainWindow(window)
         let container = try PersistenceController.modelContainer(inMemory: true)
-        window.contentView = NSHostingView(rootView: TodoListView(windowManager: manager).modelContainer(container))
-
-        try await waitForLayout { abs(window.frame.height - 480) < 1 }
+        let window = manager.makeMainWindow(modelContainer: container)
+        defer { window.close() }
+        let originalHeight = window.frame.height
         let originalTop = window.frame.maxY
+        XCTAssertEqual(window.contentRect(forFrameRect: window.frame).height, 480, accuracy: 1)
 
         manager.toggleCollapsed(headerHeight: 70)
         try await waitForLayout {
@@ -466,7 +502,7 @@ final class WindowAccessTests: XCTestCase {
         XCTAssertTrue(manager.isCollapsed)
 
         manager.toggleCollapsed(headerHeight: 70)
-        try await waitForLayout { abs(window.frame.height - 480) < 1 }
+        try await waitForLayout { abs(window.frame.height - originalHeight) < 1 }
         XCTAssertFalse(manager.isCollapsed)
         XCTAssertEqual(window.frame.maxY, originalTop, accuracy: 1)
     }
@@ -478,22 +514,11 @@ final class WindowAccessTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let manager = WindowManager(defaults: defaults)
-        let window = NSWindow(
-            contentRect: NSRect(x: 100, y: 200, width: 340, height: 480),
-            styleMask: [.borderless, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.isReleasedWhenClosed = false
-        defer {
-            if manager.isCollapsed { manager.toggleCollapsed(headerHeight: 70) }
-            window.close()
-        }
         let container = try PersistenceController.modelContainer(inMemory: true)
-        window.contentView = NSHostingView(rootView: TodoListView(windowManager: manager).modelContainer(container))
-        manager.configureMainWindow(window)
+        let window = manager.makeMainWindow(modelContainer: container)
+        defer { window.close() }
         window.makeKeyAndOrderFront(nil)
-        try await waitForLayout { window.contentView?.window != nil }
+        try await Task.sleep(nanoseconds: 100_000_000)
 
         doubleClickHeader(in: window)
         try await waitForLayout { manager.isCollapsed && window.frame.height < 120 }
@@ -511,22 +536,12 @@ final class WindowAccessTests: XCTestCase {
 
     @MainActor
     private func doubleClickHeader(in window: NSWindow, topInset: CGFloat = 25) {
-        for clickCount in 1...2 {
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = NSEvent.mouseEvent(
-                    with: type,
-                    location: NSPoint(x: 40, y: window.frame.height - topInset),
-                    modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber,
-                    context: nil,
-                    eventNumber: clickCount,
-                    clickCount: clickCount,
-                    pressure: type == .leftMouseDown ? 1 : 0
-                )!
-                NSApp.sendEvent(event)
-            }
-        }
+        // Deliver the second click directly so an artificial first click cannot enter
+        // AppKit's modal window-drag tracking loop without a real mouse-up event.
+        guard let content = window.contentView else { return XCTFail("Missing window content") }
+        let local = NSPoint(x: 40, y: content.isFlipped ? topInset : content.bounds.height - topInset)
+        XCTAssertNoThrow(try clickNativeView(in: window,
+            at: content.convert(local, to: nil), clickCount: 2))
     }
 
     @MainActor

@@ -9,6 +9,42 @@ private enum CalendarPerspective: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+struct CalendarHeaderActions: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    var onToday: () -> Void
+    var onClose: () -> Void
+
+    var body: some View {
+        if #available(macOS 26.0, *), !reduceTransparency {
+            GlassEffectContainer(spacing: 6) { buttons }
+        } else {
+            buttons
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 6) {
+            Button(action: onToday) {
+                Text("Today")
+                    .padding(.horizontal, 6)
+                    .frame(height: 28)
+            }
+            .modifier(GlassControlStyle())
+            .help("Go to today")
+
+            Button(action: onClose) {
+                Image(systemName: "xmark")
+                    .frame(width: 24, height: 28)
+            }
+            .modifier(GlassControlStyle(circular: true))
+            .accessibilityLabel("Close calendar")
+            .help("Close calendar")
+        }
+        .font(.system(size: 13, weight: .semibold))
+        .fixedSize()
+    }
+}
+
 @MainActor
 struct CalendarPlannerView: View {
     @Environment(\.dismiss) private var dismiss
@@ -75,21 +111,10 @@ struct CalendarPlannerView: View {
 
             Spacer()
 
-            Button("Today") {
-                selectDate(.now, perspective: .day)
-            }
-            .controlSize(.small)
-
-            Button {
-                dismiss()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 12, weight: .semibold))
-                    .frame(width: 24, height: 24)
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
-            .accessibilityLabel("Close calendar")
+            CalendarHeaderActions(
+                onToday: { selectDate(.now, perspective: .day) },
+                onClose: { dismiss() }
+            )
         }
         .padding(.horizontal, 18)
         .padding(.top, 18)

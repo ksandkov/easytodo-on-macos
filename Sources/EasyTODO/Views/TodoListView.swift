@@ -1,5 +1,6 @@
 import AppKit
 import SwiftData
+import Combine
 import SwiftUI
 
 @MainActor
@@ -16,6 +17,7 @@ struct TodoListView: View {
     @AppStorage(EasyTODOSettings.hiddenDockIcon) private var hiddenDockIcon = false
     @AppStorage(EasyTODOSettings.showMenuBar) private var showMenuBar = true
     @AppStorage(EasyTODOSettings.transparency) private var transparency = 0.80
+    @AppStorage(EasyTODOSettings.theme) private var theme = ThemeOption.light.rawValue
 
     @State private var selectedDate = Date()
     @State private var isCalendarPresented = false
@@ -125,12 +127,6 @@ struct TodoListView: View {
             idealHeight: windowManager.isCollapsed ? headerHeight : 480,
             maxHeight: windowManager.isCollapsed ? headerHeight : .infinity
         )
-        .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(.primary.opacity(0.08), lineWidth: 1)
-                .allowsHitTesting(false)
-        }
         .onPreferenceChange(HeaderHeightPreferenceKey.self) { height in
             guard height > 0 else { return }
             headerHeight = height
@@ -251,6 +247,9 @@ struct TodoListView: View {
         .onChange(of: transparency) { _, _ in
             windowManager.applyWindowSettings()
         }
+        .onChange(of: theme) { _, _ in
+            windowManager.applyWindowSettings()
+        }
         .onChange(of: hiddenDockIcon) { _, _ in
             windowManager.applyActivationPolicy()
         }
@@ -267,7 +266,7 @@ struct TodoListView: View {
     }
 
     private var noteSurface: some View {
-        Color(nsColor: .textBackgroundColor)
+        Color.clear
             .ignoresSafeArea()
             .contentShape(Rectangle())
     }
@@ -278,8 +277,8 @@ struct TodoListView: View {
             isHeaderQuickAddPresented = false
             isFooterQuickAddPresented = true
         } label: {
-            Text("+ Add Task")
-                .font(.system(size: 19))
+            Label("Add Task", systemImage: "plus")
+                .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
@@ -301,22 +300,54 @@ struct TodoListView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 4) {
+        HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 3) {
                 Text(headerTitle)
-                    .font(.system(size: 26, weight: .bold))
+                    .font(.system(size: 24, weight: .semibold))
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
 
                 Text("\(completedCount) / \(displayedTasks.count) complete")
-                    .font(.system(size: 14))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .help("Double-click to collapse or expand the task list")
             .accessibilityAction(named: Text("Collapse or expand task list"), toggleCollapsed)
 
+            headerControls
+        }
+        .padding(.horizontal, 18)
+        .padding(.top, 14)
+        .padding(.bottom, 10)
+        .contentShape(Rectangle())
+        .overlayPreferenceValue(HeaderControlsBoundsKey.self) { anchor in
+            GeometryReader { geometry in
+                WindowHeaderInteraction(onDoubleClick: toggleCollapsed,
+                    excludedControlsRect: anchor.map { geometry[$0] } ?? .zero)
+                    .accessibilityHidden(true)
+            }
+        }
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: HeaderHeightPreferenceKey.self, value: geometry.size.height)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var headerControls: some View {
+        if #available(macOS 26.0, *) {
+            GlassEffectContainer(spacing: 6) { headerButtons }
+        } else {
+            headerButtons
+        }
+    }
+
+    private var headerButtons: some View {
+        HStack(spacing: 6) {
             Button {
                 if windowManager.isCollapsed {
                     toggleCollapsed()
@@ -324,10 +355,10 @@ struct TodoListView: View {
                 isCalendarPresented = true
             } label: {
                 Image(systemName: "calendar")
-                    .frame(width: 28, height: 32)
+                    .frame(width: 24, height: 28)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .modifier(GlassControlStyle(circular: true))
             .help("Open calendar")
             .accessibilityLabel("Open calendar")
             .accessibilityIdentifier("header-calendar")
@@ -336,10 +367,10 @@ struct TodoListView: View {
                 SettingsWindowManager.shared.showSettings()
             } label: {
                 Image(systemName: "gearshape")
-                    .frame(width: 28, height: 32)
+                    .frame(width: 24, height: 28)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .modifier(GlassControlStyle(circular: true))
             .help("Settings")
             .accessibilityLabel("Settings")
             .accessibilityIdentifier("header-settings")
@@ -347,10 +378,10 @@ struct TodoListView: View {
             Button(action: showHeaderQuickAdd) {
                 Image(systemName: "plus")
                     .font(.system(size: 14, weight: .semibold))
-                    .frame(width: 32, height: 32)
+                    .frame(width: 24, height: 28)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .modifier(GlassControlStyle(circular: true))
             .accessibilityLabel("Add task")
             .accessibilityIdentifier("header-add-task")
             .popover(isPresented: $isHeaderQuickAddPresented, arrowEdge: .top) {
@@ -362,16 +393,7 @@ struct TodoListView: View {
                 )
             }
         }
-        .padding(.horizontal, 18)
-        .padding(.top, 14)
-        .padding(.bottom, 10)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2, perform: toggleCollapsed)
-        .background {
-            GeometryReader { geometry in
-                Color.clear.preference(key: HeaderHeightPreferenceKey.self, value: geometry.size.height)
-            }
-        }
+        .anchorPreference(key: HeaderControlsBoundsKey.self, value: .bounds) { $0 }
     }
 
     private func showHeaderQuickAdd() {

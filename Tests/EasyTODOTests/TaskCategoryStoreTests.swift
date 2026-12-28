@@ -116,6 +116,28 @@ final class TaskCategoryStoreTests: XCTestCase {
     }
 
     @MainActor
+    func testAssignmentsSurviveIdentifierEncodingOrderAndCanBeCleared() throws {
+        let defaults = isolatedDefaults()
+        let container = try PersistenceController.modelContainer(inMemory: true)
+        let task = TodoTask(title: "Stable identity")
+        container.mainContext.insert(task)
+        try container.mainContext.save()
+        let original = TaskCategoryStore(defaults: defaults)
+        let id = try XCTUnwrap(original.categories.first?.id)
+        original.assign(id, to: task)
+        let data = try XCTUnwrap(defaults.data(forKey: "taskCategoryCatalogV1"))
+        let json = try JSONSerialization.jsonObject(with: data)
+        let sorted = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys])
+        for _ in 0..<20 {
+            defaults.set(sorted, forKey: "taskCategoryCatalogV1")
+            let reloaded = TaskCategoryStore(defaults: defaults)
+            XCTAssertEqual(reloaded.categoryID(for: task), id)
+            reloaded.assign(nil, to: task)
+            XCTAssertNil(TaskCategoryStore(defaults: defaults).categoryID(for: task))
+        }
+    }
+
+    @MainActor
     func testTemporaryTaskIdentifiersAreNotAssigned() throws {
         let store = TaskCategoryStore(defaults: isolatedDefaults())
         let task = TodoTask(title: "Not saved")

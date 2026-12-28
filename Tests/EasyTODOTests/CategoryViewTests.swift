@@ -42,7 +42,18 @@ final class CategoryViewTests: XCTestCase {
             if let field = view as? NSTextField, field.isEditable, field.stringValue == first.name { return field }
             return view.subviews.compactMap { nameField(in: $0) }.first
         }
-        let field = try XCTUnwrap(window.contentView.flatMap { nameField(in: $0) })
+        let content = try XCTUnwrap(window.contentView)
+        func colorWells(in view: NSView) -> [NSColorWell] {
+            if let well = view as? NSColorWell { return [well] }
+            return view.subviews.flatMap { colorWells(in: $0) }
+        }
+        let wells = colorWells(in: content)
+        XCTAssertEqual(wells.count, store.categories.count + 1)
+        for well in wells {
+            XCTAssertEqual(well.frame.width, 22, accuracy: 1)
+            XCTAssertEqual(well.colorWellStyle, .minimal)
+        }
+        let field = try XCTUnwrap(nameField(in: content))
         field.selectText(nil)
         let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
         editor.selectAll(nil)
@@ -88,27 +99,10 @@ final class CategoryViewTests: XCTestCase {
         window.makeKeyAndOrderFront(nil)
         try await Task.sleep(nanoseconds: 100_000_000)
 
-        func click(_ target: NSWindow, point: NSPoint) throws {
-            let view = try XCTUnwrap(target.contentView)
-            var hit = view.hitTest(view.convert(point, from: nil))
-            while let current = hit {
-                if let button = current as? NSButton {
-                    button.performClick(nil)
-                    return
-                }
-                hit = current.superview
-            }
-            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-                if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
-            }
-        }
-        try click(window, point: NSPoint(x: 25, y: 22))
+        try clickNativeView(in: window, at: NSPoint(x: 25, y: 22))
         try await Task.sleep(nanoseconds: 100_000_000)
         let palette = try XCTUnwrap(NSApp.windows.first { $0.parent === window && $0.isVisible })
-        try click(palette, point: NSPoint(x: 90, y: palette.frame.height - 56))
+        try clickNativeView(in: palette, at: NSPoint(x: 90, y: palette.frame.height - 56))
         try await Task.sleep(nanoseconds: 150_000_000)
         XCTAssertTrue(window.firstResponder is NSTextView)
         for (characters, keyCode) in [("Native categorized task", UInt16(0)), ("\r", UInt16(36))] {
@@ -165,13 +159,7 @@ final class CategoryViewTests: XCTestCase {
         window.contentView = content
         window.makeKeyAndOrderFront(nil)
         try await Task.sleep(nanoseconds: 100_000_000)
-        let point = NSPoint(x: 90, y: window.frame.height - 8 - 48)
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0))
-            if type == .leftMouseDown { content.mouseDown(with: event) } else { content.mouseUp(with: event) }
-        }
+        try clickNativeView(in: window, at: NSPoint(x: 90, y: window.frame.height - 56))
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(selected, store.categories.first?.id)
     }

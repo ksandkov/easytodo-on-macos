@@ -1,12 +1,17 @@
+import AppKit
 import SwiftData
 import SwiftUI
 
 @main
 @MainActor
-struct EasyTODOApp: App {
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-
-    init() {
+struct EasyTODOApp {
+    static func main() {
+        // AppKit owns the application lifecycle and both windows. A placeholder
+        // SwiftUI Settings scene can open an empty window on newer macOS releases.
+        let application = NSApplication.shared
+        let delegate = AppDelegate()
+        application.delegate = delegate
+        application.mainMenu = delegate.makeMainMenu()
         EasyTODOSettings.registerDefaults()
         do {
             let modelContainer = try PersistenceController.modelContainer()
@@ -16,33 +21,9 @@ struct EasyTODOApp: App {
         } catch {
             fatalError("Unable to create SwiftData container: \(error)")
         }
-    }
-
-    var body: some Scene {
-        // AppKit owns both windows; the scene supplies the standard application menus.
-        Settings { EmptyView() }
-            .commands {
-                CommandGroup(replacing: .appSettings) {
-                    Button("Settings…") {
-                        SettingsWindowManager.shared.showSettings()
-                    }
-                    .keyboardShortcut(",", modifiers: .command)
-                }
-
-                CommandGroup(after: .undoRedo) {
-                    Button("Undo Delete") {
-                        NotificationCenter.default.post(name: .easyTODOUndoDeleteTask, object: nil)
-                    }
-                    .keyboardShortcut("z", modifiers: [.control])
-                }
-
-                CommandGroup(replacing: .newItem) {
-                    Button("New Task") {
-                        NotificationCenter.default.post(name: .easyTODOFocusNewTask, object: nil)
-                    }
-                    .keyboardShortcut("n", modifiers: .command)
-                }
-            }
+        withExtendedLifetime(delegate) {
+            application.run()
+        }
     }
 }
 

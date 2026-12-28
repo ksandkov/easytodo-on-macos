@@ -9,7 +9,8 @@ This is a fork of [ArabelaTso/easytodo-on-macos](https://github.com/ArabelaTso/e
 
 ## Download
 
-**[Download EasyTODO v1.1.0 for Apple Silicon](https://github.com/ksandkov/easytodo-on-macos/releases/download/v1.1.0/EasyTODO-1.1.0-macOS-arm64.dmg)** · [All release files](https://github.com/ksandkov/easytodo-on-macos/releases/latest)
+- **Golden Gate (macOS 27.2.1, Apple Silicon):** [EasyTODO v1.2.0](https://github.com/ksandkov/easytodo-on-macos/releases/tag/v1.2.0)
+- **Sonoma (macOS 14, Apple Silicon):** [EasyTODO v1.1.0](https://github.com/ksandkov/easytodo-on-macos/releases/tag/v1.1.0)
 
 Requires **macOS 14 or later** and an **Apple Silicon Mac**. Open the DMG and drag EasyTODO into Applications, or use the ZIP. Quit an older EasyTODO build before replacing it. These builds are ad-hoc signed, **not notarized**; if macOS blocks the first launch, use **System Settings → Privacy & Security → Open Anyway** only if you trust this download. SHA-256 checksums are included with the release.
 
@@ -137,6 +138,12 @@ scripts/           # Preview, packaging, and script tests
 ```
 
 ## Release Notes
+
+### v1.2.0 — Golden Gate
+
+- Launch directly into the task panel without opening an empty Settings window.
+- Restore category assignments and compact window geometry on macOS 27.2.1 without changing the task schema.
+- Use glass surfaces for the task panel and Settings, with a dedicated close control and a Reduce Transparency fallback.
 
 ### v1.1.0 — Desktop and Category Customization
 
